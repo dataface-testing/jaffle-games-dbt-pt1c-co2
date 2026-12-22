@@ -1,0 +1,155 @@
+title: Jaffle Games Portfolio Overview
+source: games
+width: 1440
+tags: [leadership, portfolio, revenue, engagement]
+notes: >
+  Leadership overview for the synthetic Jaffle Games portfolio. Reads the committed CSV
+  seed extracts and follows the transaction sign, storefront fee, and valid-session rules
+  documented in the dbt marts. It does not query the local DuckDB file.
+text: >
+  Portfolio performance from the project’s seed extracts. Revenue reversals are signed
+  negative and studio net revenue removes storefront fees. The latest month in the extracts
+  may be partial; session activity excludes duplicate session IDs, crashes, and sessions
+  longer than six hours. Transaction timestamps are converted from New York local time to
+  UTC before monthly aggregation.
+queries:
+  monthly:
+    notes: Monthly studio net revenue, net revenue, and valid monthly active players.
+    formats:
+      net_revenue_usd: currency_full
+      studio_net_revenue_usd: currency_full
+    sql: |
+      WITH transaction_monthly AS (
+        SELECT
+          CAST(date_trunc(
+            'month',
+            timezone('UTC', timezone('America/New_York', CAST(transaction_at AS TIMESTAMP)))
+          ) AS DATE) AS activity_month,
+          SUM(CASE
+            WHEN transaction_type IN ('refund', 'chargeback') THEN -gross_amount_usd
+            ELSE gross_amount_usd
+          END) AS net_revenue_usd,
+          SUM(
+            CASE
+              WHEN transaction_type IN ('refund', 'chargeback') THEN -gross_amount_usd
+              ELSE gross_amount_usd
+            END
+            - CASE
+              WHEN transaction_type IN ('refund', 'chargeback') THEN -platform_fee_usd
+              ELSE platform_fee_usd
+            END
+          ) AS studio_net_revenue_usd
+        FROM transactions
+        GROUP BY 1
+      ),
+      deduplicated_sessions AS (
+        SELECT *
+        FROM (
+          SELECT
+            *,
+            ROW_NUMBER() OVER (
+              PARTITION BY session_id
+              ORDER BY CAST(_loaded_at AS TIMESTAMP), CAST(session_start_at AS TIMESTAMP)
+            ) AS row_num
+          FROM sessions
+        ) ranked
+        WHERE row_num = 1
+      ),
+      session_monthly AS (
+        SELECT
+          CAST(date_trunc('month', CAST(s.session_start_at AS TIMESTAMP)) AS DATE) AS activity_month,
+          COUNT(DISTINCT s.player_id) AS monthly_active_players
+        FROM deduplicated_sessions s
+        INNER JOIN players p ON s.player_id = p.player_id
+        WHERE s.session_end_at IS NOT NULL
+          AND TRY_CAST(s.duration_seconds AS INTEGER) BETWEEN 1 AND 21600
+        GROUP BY 1
+      ),
+      months AS (
+        SELECT activity_month FROM transaction_monthly
+        UNION
+        SELECT activity_month FROM session_monthly
+      )
+      SELECT
+        m.activity_month,
+        COALESCE(t.net_revenue_usd, 0) AS net_revenue_usd,
+        COALESCE(t.studio_net_revenue_usd, 0) AS studio_net_revenue_usd,
+        COALESCE(s.monthly_active_players, 0) AS monthly_active_players
+      FROM months m
+      LEFT JOIN transaction_monthly t USING (activity_month)
+      LEFT JOIN session_monthly s USING (activity_month)
+      ORDER BY m.activity_month
+  latest_month:
+    notes: Latest month available in the monthly portfolio query.
+    sql: |
+      SELECT *
+      FROM {{ queries.monthly }}
+      ORDER BY activity_month DESC
+      LIMIT 1
+  title_revenue:
+    notes: Top ten titles by signed studio net revenue after storefront fees.
+    formats:
+      studio_net_revenue_usd: currency_full
+    sql: |
+      SELECT
+        t.title_name,
+        SUM(
+          CASE
+            WHEN x.transaction_type IN ('refund', 'chargeback') THEN -x.gross_amount_usd
+            ELSE x.gross_amount_usd
+          END
+          - CASE
+            WHEN x.transaction_type IN ('refund', 'chargeback') THEN -x.platform_fee_usd
+            ELSE x.platform_fee_usd
+          END
+        ) AS studio_net_revenue_usd
+      FROM transactions x
+      INNER JOIN titles t ON x.title_id = t.title_id
+      GROUP BY t.title_name
+      ORDER BY studio_net_revenue_usd DESC
+      LIMIT 10
+charts:
+  latest_net_revenue:
+    type: kpi
+    query: latest_month
+    value: net_revenue_usd
+    label: Net revenue, latest month
+  latest_studio_revenue:
+    type: kpi
+    query: latest_month
+    value: studio_net_revenue_usd
+    label: Studio net revenue, latest month
+  latest_active_players:
+    type: kpi
+    query: latest_month
+    value: monthly_active_players
+    label: Valid monthly active players
+  revenue_trend:
+    type: line
+    query: monthly
+    title: Monthly Net Revenue
+    subtitle: Signed revenue after refunds and chargebacks; transaction months in UTC
+    x: activity_month
+    y: net_revenue_usd
+  engagement_trend:
+    type: line
+    query: monthly
+    title: Monthly Active Players
+    subtitle: Deduplicated sessions with a valid duration and closed session
+    x: activity_month
+    y: monthly_active_players
+  title_revenue:
+    type: bar
+    query: title_revenue
+    title: Top Titles by Studio Net Revenue
+    x: title_name
+    y: studio_net_revenue_usd
+rows:
+  - cols:
+      - latest_net_revenue
+      - latest_studio_revenue
+      - latest_active_players
+  - revenue_trend
+  - cols:
+      - engagement_trend
+      - title_revenue

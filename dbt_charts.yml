@@ -1,0 +1,17 @@
+# Cloud reads the committed seed files directly; no warehouse credential is needed.
+sources:
+  games:
+    type: csv
+    files:
+      titles: seeds/raw_titles.csv
+      transactions: seeds/raw_transactions.csv
+      sessions: seeds/raw_play_sessions.csv
+      players: seeds/raw_players.csv
+      marketing: seeds/raw_marketing_spend.csv
+#
+# serve:
+#   # Override the SQL dialect (auto-detected from dbt profile when possible)
+#   # dialect: bigquery
+#
+#   # dbt target override (defaults to DBT_TARGET env var, then profile default)
+#   # target: dev
