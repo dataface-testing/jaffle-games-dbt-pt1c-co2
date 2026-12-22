@@ -15,3 +15,5 @@ sources:
 #
 #   # dbt target override (defaults to DBT_TARGET env var, then profile default)
 #   # target: dev
+
+published_to: "https://dbtcharts.com/pt1c-03co2/jaffle-games/"
